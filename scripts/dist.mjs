@@ -33,6 +33,15 @@ if (platform !== need) {
 
 const appDir = path.join(root, 'apps', 'desktop');
 const dist = path.join(appDir, 'dist');
+// Remove stale packaged output so an old renderer/main bundle cannot leak into the new installer.
+const releaseDir = path.join(root, 'release');
+if (fs.existsSync(releaseDir)) {
+  for (const entry of fs.readdirSync(releaseDir)) {
+    if (entry === 'win-unpacked' || /\.(exe|msi|AppImage|deb|dmg|zip|blockmap|yml)$/i.test(entry)) {
+      fs.rmSync(path.join(releaseDir, entry), { recursive: true, force: true });
+    }
+  }
+}
 for (const required of ['main/main.cjs', 'main/preload.cjs', 'daemon/daemon.cjs', 'daemon/sql-wasm.wasm', 'renderer/index.html']) {
   if (!fs.existsSync(path.join(dist, required))) {
     console.error(`Desktop build is incomplete (missing apps/desktop/dist/${required}). Run: node scripts/build.mjs desktop`);

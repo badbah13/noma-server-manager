@@ -12,7 +12,7 @@ import {
 } from '@noma/server-manager';
 import { NomaError, toNomaError, type NomaEvent } from '@noma/shared';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const dataDir = resolveDataDir();
 
 let mainWindow: BrowserWindow | null = null;

@@ -11,7 +11,7 @@ const wasmPath = process.env.NOMA_SQL_WASM;
 runDaemon({
   dataDir,
   wasmPath,
-  appVersion: process.env.NOMA_APP_VERSION ?? '1.0.0',
+  appVersion: process.env.NOMA_APP_VERSION ?? '1.0.1',
   writeDaemonInfo: true,
   onReady: (info) => {
     if (process.env.NOMA_DAEMON_VERBOSE === '1') {

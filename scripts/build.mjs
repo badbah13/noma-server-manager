@@ -51,6 +51,8 @@ async function buildDesktop() {
     return;
   }
   const dist = path.join(appDir, 'dist');
+  // Start from a clean dist so no stale renderer/main bundles survive into the installer.
+  await fsp.rm(dist, { recursive: true, force: true });
   await fsp.mkdir(path.join(dist, 'main'), { recursive: true });
   await build({
     ...sharedNodeBundle,
