@@ -1,5 +1,15 @@
 # Noma Server Manager
 
+## Download (Beta)
+
+**Beta release v1.0.0-beta.1:** https://github.com/badbah13/noma-server-manager/releases/tag/v1.0.0-beta.1
+
+- Windows installer: `Noma-Server-Manager-Setup-1.0.0.exe`
+- Portable exe: `Noma-Server-Manager-1.0.0-portable.exe`
+- Android remote app (same Wi-Fi only): `Noma-Remote-Android-1.0.0-debug.apk`
+
+> This is a beta. It may have bugs.
+
 Noma is a lightweight desktop Minecraft server manager that makes creating and managing a Minecraft server easy.
 
 Minecraft servers are free to create. So why make managing one complicated?
