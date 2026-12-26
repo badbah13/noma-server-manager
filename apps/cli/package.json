@@ -1,0 +1,12 @@
+{
+  "name": "@noma/cli",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Noma Server Manager command line tool",
+  "bin": {
+    "noma": "dist/noma.cjs"
+  },
+  "scripts": {
+    "start": "node dist/noma.cjs"
+  }
+}

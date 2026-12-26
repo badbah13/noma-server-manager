@@ -1,0 +1,45 @@
+{
+  "name": "noma-server-manager",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Noma Server Manager - a local-first Minecraft server launcher, manager and optional SaaS",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:security": "vitest run packages/shared/test/security.test.ts packages/server-manager/test/security-api.test.ts packages/backups/test/backups.test.ts",
+    "build": "node scripts/build.mjs",
+    "build:core": "node scripts/build.mjs",
+    "build:cli": "node scripts/build.mjs cli",
+    "build:desktop": "node scripts/build.mjs desktop",
+    "build:web": "node scripts/build.mjs web",
+    "dist:win": "node scripts/build.mjs && node scripts/dist.mjs win",
+    "dist:linux": "node scripts/build.mjs && node scripts/dist.mjs linux",
+    "dist:mac": "node scripts/build.mjs && node scripts/dist.mjs mac",
+    "start:desktop": "electron apps/desktop",
+    "noma": "node apps/cli/dist/noma.cjs"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.3",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@types/yauzl": "^2.10.3",
+    "@types/yazl": "^2.4.5",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.16",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
+  }
+}

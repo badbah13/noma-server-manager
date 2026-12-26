@@ -1,0 +1,53 @@
+# electron-builder configuration for Noma Server Manager.
+# Build with: node scripts/dist.mjs win   (or npm run dist:win)
+appId: com.noma.servermanager
+productName: Noma Server Manager
+copyright: Copyright © 2026 Noma Server Manager
+directories:
+  output: ../../release
+  buildResources: build
+files:
+  - dist/**/*
+  - assets/icon.png
+  - package.json
+  - "!**/*.map"
+asar: true
+compression: normal
+extraMetadata:
+  main: dist/main/main.cjs
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: Noma-Server-Manager-${version}-${arch}-portable.${ext}
+nsis:
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Noma Server Manager
+  artifactName: Noma Server Manager Setup ${version}.${ext}
+  deleteAppDataOnUninstall: false
+  license: build/license.txt
+  runAfterFinish: true
+portable:
+  artifactName: Noma-Server-Manager-${version}-portable.${ext}
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Utility
+  artifactName: noma-server-manager-${version}-${arch}.${ext}
+mac:
+  target:
+    - dmg
+  category: public.app-category.utilities
+  artifactName: Noma-Server-Manager-${version}-${arch}.${ext}

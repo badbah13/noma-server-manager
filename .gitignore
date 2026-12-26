@@ -1,0 +1,102 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Build output
+dist/
+out/
+build/
+.vite/
+coverage/
+*.tsbuildinfo
+
+# Android build folders
+.gradle/
+android/build/
+android/app/build/
+android/.gradle/
+
+# Binaries
+*.apk
+*.aab
+*.exe
+*.dll
+*.so
+*.dylib
+
+# JDK / Java runtime folders
+jdk*/
+java-runtime*/
+*jdk*/
+
+# Environment and secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*secret*
+*token*
+*password*
+*credential*
+*.keystore
+*.jks
+
+# Logs
+*.log
+logs/
+
+# Temp screenshots and temp files
+*.png.tmp
+temp/
+tmp/
+screenshots/
+*.tmp
+
+# Large binaries / archives
+*.zip
+*.7z
+*.tar
+*.gz
+*.rar
+*.iso
+*.dmg
+*.msi
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Electron / dist artifacts
+win-unpacked/
+*.nsis.7z
+*.blockmap
+
+# Large media / promo renders
+*.mp4
+*.wav
+*.avi
+*.mov
+promo vid/
+promo-vid/
+
+# Temp screenshots (root and android folder)
+/android/*.png
+android/*.jpg
+android/*.jpeg
+promo vid/**/*.png
+promo vid/**/*.jpg
+
+# Build artifacts already covered above

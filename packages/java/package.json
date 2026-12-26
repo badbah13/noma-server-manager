@@ -1,0 +1,14 @@
+{
+  "name": "@noma/java",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@noma/shared": "*",
+    "yauzl": "^3.4.0",
+    "tar": "^7.4.3"
+  }
+}
