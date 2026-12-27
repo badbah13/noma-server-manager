@@ -31,7 +31,7 @@ import {
   type ServerSummary,
 } from '@noma/shared';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 
 // ------------------------------------------------------------------ argument parsing
 

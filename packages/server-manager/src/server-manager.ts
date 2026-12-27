@@ -410,7 +410,7 @@ export class ServerManager extends EventEmitter {
       store,
       secretBox,
       providerContext,
-      appVersion: options.appVersion ?? '1.0.1',
+      appVersion: options.appVersion ?? '1.0.2',
       isPackaged: options.isPackaged ?? false,
       externalAccess: options.externalAccess ?? {},
     });
