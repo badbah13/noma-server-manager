@@ -2,11 +2,11 @@
 
 ## Download (Beta)
 
-**Beta release v1.0.2-beta.1:** https://github.com/badbah13/noma-server-manager/releases/tag/v1.0.2-beta.1
+**Beta release v1.0.3-beta.1:** https://github.com/badbah13/noma-server-manager/releases/tag/v1.0.3-beta.1
 
-- Windows installer: `Noma.Server.Manager.Setup.1.0.2.exe`
-- Portable exe: `Noma-Server-Manager-1.0.2-portable.exe`
-- Android remote app (same Wi-Fi only): `Noma-Remote-Android-1.0.2-debug.apk`
+- Windows installer: `Noma.Server.Manager.Setup.1.0.3.exe`
+- Portable exe: `Noma-Server-Manager-1.0.3-portable.exe`
+- Android remote app (same Wi-Fi only): `Noma-Remote-Android-1.0.3-debug.apk`
 
 > This is a beta. It may have bugs.
 
