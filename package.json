@@ -1,6 +1,6 @@
 {
   "name": "noma-server-manager",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "description": "Noma Server Manager - a local-first Minecraft server launcher, manager and optional SaaS",

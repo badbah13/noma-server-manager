@@ -6,6 +6,7 @@ export type BoreDownloadState = 'not-installed' | 'downloading' | 'ready' | 'fai
 export interface BoreReleaseAsset {
   name: string;
   download_url: string;
+  browser_download_url?: string;
 }
 
 export interface BoreRelease {
@@ -22,6 +23,11 @@ export interface BoreDownloadInfo {
 
 /** Pure: pick the Windows x86_64 asset from a release. */
 export function selectBoreAsset(release: BoreRelease): BoreReleaseAsset | null {
+  // Prefer the asset naming used by current bore releases (v0.6.0+).
+  for (const asset of release.assets ?? []) {
+    if (asset.name.toLowerCase().endsWith('x86_64-pc-windows-msvc.zip')) return asset;
+  }
+  // Fall back to the older asset name for previous releases.
   for (const asset of release.assets ?? []) {
     if (asset.name === 'windows-x86_64.zip') return asset;
   }

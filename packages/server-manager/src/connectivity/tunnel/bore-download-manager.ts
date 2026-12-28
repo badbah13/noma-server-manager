@@ -9,6 +9,7 @@ import { Readable } from 'node:stream';
 import { createWriteStream } from 'node:fs';
 import { resolveDataDir } from '../../paths';
 import { NomaError, errorMessage } from '@noma/shared';
+import { selectBoreAsset } from './bore-download';
 
 export type BoreDownloadState = 'not-installed' | 'downloading' | 'ready' | 'failed';
 
@@ -27,7 +28,6 @@ export interface BoreDownloadStatus {
 }
 
 const GITHUB_API = 'https://api.github.com/repos/ekzhang/bore/releases/latest';
-const BORE_WINDOWS_ASSET = 'windows-x86_64.zip';
 
 export class BoreDownloadManager {
   private state: BoreDownloadState = 'not-installed';
@@ -60,11 +60,14 @@ export class BoreDownloadManager {
       const data = (await res.json()) as any;
 
       // 2. Select Windows x86_64 asset
-      let asset: { name: string; download_url: string; size?: number } | null = null;
-      for (const a of (data.assets ?? [])) {
-        if (a.name === BORE_WINDOWS_ASSET) { asset = a; break; }
+      const selected = selectBoreAsset({ tag_name: data.tag_name, name: data.name, assets: (data.assets ?? []).map((a: any) => ({ name: a.name, download_url: a.download_url ?? a.browser_download_url })) });
+      let asset: { name: string; download_url?: string; browser_download_url?: string; size?: number } | null = null;
+      if (selected) {
+        asset = (data.assets ?? []).find((a: any) => a.name === selected.name) ?? null;
       }
       if (!asset) throw new NomaError('NO_ASSET', 'No Windows x86_64 bore release asset found.');
+      const downloadUrl = asset.download_url ?? asset.browser_download_url;
+      if (!downloadUrl) throw new NomaError('NO_ASSET', 'No Windows x86_64 bore release asset found.');
 
       const version = (data.tag_name || 'unknown').replace(/^v/, '');
       const dataDir = resolveDataDir();
@@ -72,7 +75,7 @@ export class BoreDownloadManager {
       const zipPath = path.join(dataDir, `bore-${version}.zip`);
 
       // 3. Download the zip
-      const downloadRes = await fetchImpl(asset.download_url);
+      const downloadRes = await fetchImpl(downloadUrl);
       if (!downloadRes.ok) throw new NomaError('DOWNLOAD_FAILED', `Download failed: ${downloadRes.status}`);
 
       const total = asset.size || Number(downloadRes.headers.get('content-length')) || 0;
@@ -100,7 +103,7 @@ export class BoreDownloadManager {
       await fs.rm(zipPath, { force: true }).catch(() => undefined);
 
       // 6. Record version and checksum
-      this.info = { version, url: asset.download_url, filePath, checksum };
+      this.info = { version, url: downloadUrl, filePath, checksum };
       this.state = 'ready';
       this.progress = 100;
       this.error = null;
@@ -137,13 +140,14 @@ export class BoreDownloadManager {
             return;
           }
           if (entry.fileName.toLowerCase().endsWith('bore.exe')) {
+            const boreTarget = path.join(destDir, 'bore.exe');
             zip.openReadStream(entry, (streamErr, stream) => {
               if (streamErr || !stream) {
                 reject(streamErr ?? new Error('Could not read archive entry.'));
                 return;
               }
-              fs.mkdir(path.dirname(target), { recursive: true })
-                .then(() => pipeline(stream, createWriteStream(target)))
+              fs.mkdir(path.dirname(boreTarget), { recursive: true })
+                .then(() => pipeline(stream, createWriteStream(boreTarget)))
                 .then(() => zip.readEntry(), reject);
             });
           } else {

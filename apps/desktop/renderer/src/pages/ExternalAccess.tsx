@@ -202,8 +202,8 @@ export function ExternalAccessPage(): ReactNode {
         error: res.data.error,
         info: res.data.info ?? null,
       });
-    } catch (e) {
-      setBoreStatus(null);
+    } catch {
+      // keep previous state if API fails (do not reset to not-installed)
     }
   };
   useEffect(() => {
@@ -218,7 +218,16 @@ export function ExternalAccessPage(): ReactNode {
     setBoreBusy(true);
     setError(null);
     try {
-      await apiPost(`/api/servers/${server.id}/external-access/bore-download/download`, {}, 120_000);
+      const res = await apiPost<{ state: string; progress: number | null; error: string | null; info: { version: string } | null }>(`/api/servers/${server.id}/external-access/bore-download/download`, {}, 120_000);
+      setBoreStatus({
+        state: res.state,
+        progress: res.progress,
+        error: res.error,
+        info: res.info ?? null,
+      });
+      if (res.state === 'failed' && res.error) {
+        setError(res.error);
+      }
       await loadBoreStatus();
     } catch (e) {
       setError(errorText(e));
