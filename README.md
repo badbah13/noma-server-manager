@@ -4,7 +4,7 @@
 
 **Release v1.0.5:** https://github.com/badbah13/noma-server-manager/releases/tag/v1.0.5
 
-- Windows installer: `Noma Server Manager Setup 1.0.5.exe`
+- Windows installer: `Noma.Server.Manager.Setup.1.0.5.exe`
 - Portable exe: `Noma-Server-Manager-1.0.5-portable.exe`
 - Android remote app (same Wi-Fi only): `Noma-Remote-Android-1.0.5-debug.apk`
 
