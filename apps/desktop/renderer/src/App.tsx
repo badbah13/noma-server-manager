@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { AppSettings, JavaRuntime, NomaEvent, ServerSummary, SystemInfo } from '@noma/shared';
+import type { AppRepairState, AppSettings, AppUpdateInterval, AppUpdateState, JavaRuntime, LegalGateState, NomaEvent, ServerSummary, SystemInfo } from '@noma/shared';
 import { apiGet, apiPatch, errorText, onEvent } from './api';
 import { AppCtx, SERVER_PAGES, SERVER_PAGE_IDS, type AppContextValue, type Page } from './app-context';
 import { Btn, ErrorNote, Modal, Spinner, StatusBadge, ToastHost, toast } from './ui';
@@ -21,6 +21,8 @@ import { FilesPage } from './pages/Files';
 import { WorldsPage } from './pages/Worlds';
 import { NetworkPage } from './pages/Network';
 import { ExternalAccessPage } from './pages/ExternalAccess';
+import { UpdateNotice } from './update-notice';
+import { LegalGateScreen } from './legal';
 
 const PAGE_ICONS: Record<Page, IconName> = {
   dashboard: 'Dashboard',
@@ -99,6 +101,10 @@ export function App(): ReactNode {
   const [tick, setTick] = useState(0);
   const [tourOpen, setTourOpen] = useState(false);
   const [tourStep, setTourStep] = useState(0);
+  const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
+  const [repairState, setRepairState] = useState<AppRepairState | null>(null);
+  const [legalState, setLegalState] = useState<LegalGateState | null>(null);
+  const [legalError, setLegalError] = useState<string | null>(null);
 
   const refreshServers = useCallback(async () => {
     try {
@@ -163,6 +169,68 @@ export function App(): ReactNode {
   // The React tree mounted successfully: the fatal fallback is no longer needed.
   useEffect(() => {
     window.__nomaReady?.();
+  }, []);
+
+  // App update state comes from the desktop main process; it is local and never blocks loading.
+  useEffect(() => {
+    let alive = true;
+    const api = window.noma;
+    if (api?.getUpdateState) {
+      void api
+        .getUpdateState()
+        .then((state) => {
+          if (alive) setUpdateState(state);
+        })
+        .catch(() => undefined);
+    }
+    const unsubscribe = api?.onUpdateState ? api.onUpdateState((state) => setUpdateState(state)) : undefined;
+    return () => {
+      alive = false;
+      unsubscribe?.();
+    };
+  }, []);
+
+  // Repair state also comes from the desktop main process. It shows progress and the final result.
+  useEffect(() => {
+    let alive = true;
+    const api = window.noma;
+    if (api?.getRepairState) {
+      void api
+        .getRepairState()
+        .then((state) => {
+          if (alive && state) setRepairState(state);
+        })
+        .catch(() => undefined);
+    }
+    const unsubscribe = api?.onRepairState ? api.onRepairState((state) => setRepairState(state)) : undefined;
+    return () => {
+      alive = false;
+      unsubscribe?.();
+    };
+  }, []);
+
+  // Terms and Privacy gate. It lives in the interface only, so the local service and the phone
+  // remote still work while the screen is shown.
+  useEffect(() => {
+    let alive = true;
+    const api = window.noma;
+    if (api?.getLegalState) {
+      void api
+        .getLegalState()
+        .then((state) => {
+          if (!alive) return;
+          setLegalState(state);
+          setLegalError(null);
+        })
+        .catch((e) => {
+          if (alive) setLegalError(errorText(e));
+        });
+    } else if (alive) {
+      setLegalError('The desktop bridge is not available, so the Terms of Use and Privacy Policy cannot be loaded.');
+    }
+    return () => {
+      alive = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -298,6 +366,41 @@ export function App(): ReactNode {
     [refreshServers, selectServer],
   );
 
+  const setUpdateInterval = useCallback(async (interval: AppUpdateInterval) => {
+    try {
+      setUpdateState(await window.noma.setUpdateInterval(interval));
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+  }, []);
+
+  const checkForUpdatesNow = useCallback(async () => {
+    try {
+      const next = await window.noma.checkForUpdatesNow();
+      setUpdateState(next);
+      return next;
+    } catch (e) {
+      toast(errorText(e), 'error');
+      return null;
+    }
+  }, []);
+
+  const startRepair = useCallback(async () => {
+    try {
+      const next = await window.noma.startRepair();
+      if (next) setRepairState(next);
+      return next;
+    } catch (e) {
+      toast(errorText(e), 'error');
+      return null;
+    }
+  }, []);
+
+  const acceptLegal = useCallback(async () => {
+    const next = await window.noma.acceptLegal();
+    setLegalState(next);
+  }, []);
+
   const ctx: AppContextValue = {
     servers,
     selectedId,
@@ -313,7 +416,29 @@ export function App(): ReactNode {
     refreshSettings,
     openWizard,
     tick,
+    updateState,
+    setUpdateInterval,
+    checkForUpdatesNow,
+    repairState,
+    startRepair,
   };
+
+  if (!legalState) {
+    return (
+      <div className="splash">
+        <div className="splash-box">
+          <div className="brand-mark">N</div>
+          <h2>Noma Server Manager</h2>
+          <p className="muted">Checking Terms of Use and Privacy Policy...</p>
+          {legalError ? <ErrorNote message={legalError} onRetry={() => window.location.reload()} /> : <Spinner />}
+        </div>
+      </div>
+    );
+  }
+
+  if (legalState.needsAcceptance) {
+    return <LegalGateScreen state={legalState} onAccept={acceptLegal} />;
+  }
 
   if (loading) {
     return (
@@ -523,7 +648,10 @@ export function App(): ReactNode {
               New server
             </Btn>
           </header>
-          <main className="content">{renderPage()}</main>
+          <main className="content">
+            {updateState?.update ? <UpdateNotice update={updateState.update} currentVersion={updateState.currentVersion} /> : null}
+            {renderPage()}
+          </main>
         </div>
       </div>
       {tourOpen && !wizardMode ? (

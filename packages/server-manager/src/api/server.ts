@@ -685,8 +685,20 @@ export async function startApiServer(manager: ServerManager, options: ApiServerO
     res.json(await manager.externalAccess.testExternalAccess(strParam(req.params.id)));
   }));
 
+  // If the Bore client cannot run (missing, locked or blocked), mark the download as failed so
+  // the page offers a clear failed state and a fresh download instead of a false "ready".
+  const connectWithBoreState = async <T,>(fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (/Bore client/i.test(message)) boreDownloadManager.markFailed(message);
+      throw e;
+    }
+  };
+
   app.post('/api/servers/:id/external-access/connect', ah(async (req, res) => {
-    res.json(await manager.externalAccess.connectTunnel(strParam(req.params.id)));
+    res.json(await connectWithBoreState(() => manager.externalAccess.connectTunnel(strParam(req.params.id))));
   }));
 
   app.post('/api/servers/:id/external-access/disconnect', ah(async (req, res) => {
@@ -694,7 +706,7 @@ export async function startApiServer(manager: ServerManager, options: ApiServerO
   }));
 
   app.post('/api/servers/:id/external-access/reconnect', ah(async (req, res) => {
-    res.json(await manager.externalAccess.reconnectTunnel(strParam(req.params.id)));
+    res.json(await connectWithBoreState(() => manager.externalAccess.reconnectTunnel(strParam(req.params.id))));
   }));
 
   app.post('/api/servers/:id/external-access/rotate', ah(async (req, res) => {

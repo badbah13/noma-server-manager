@@ -286,6 +286,11 @@ export class ExternalAccessService {
       if (typeof c.tunnelProvider === 'string' && c.tunnelProvider.length > 0 && this.providers.get(c.tunnelProvider)) config.tunnelProvider = c.tunnelProvider;
       if (typeof c.relayUrl === 'string' && c.relayUrl.length > 0) config.relayUrl = c.relayUrl;
     }
+    // Older versions saved the Bore.pub method (tunnel) with the default Noma Relay provider and
+    // no relay address. That combination can never use Noma Relay, so use the Bore.pub provider.
+    if (config.method === 'tunnel' && config.tunnelProvider === 'noma-relay' && !config.relayUrl && !this.deps.getSettings().tunnelRelayUrl) {
+      config.tunnelProvider = 'bore';
+    }
     return { config, row };
   }
 
@@ -356,6 +361,8 @@ export class ExternalAccessService {
       }
       if (patch.tunnelProvider !== current.tunnelProvider) tunnelIdentityChanged = true;
       next.tunnelProvider = patch.tunnelProvider;
+    } else if (patch.method === 'relay') {
+      next.tunnelProvider = 'noma-relay';
     }
     if ('relayUrl' in patch) {
       if (patch.relayUrl === null || patch.relayUrl === undefined || patch.relayUrl === '') {
@@ -476,7 +483,8 @@ export class ExternalAccessService {
       });
     }
     const relayUrl = config.relayUrl ?? settings.tunnelRelayUrl;
-    if (!relayUrl) {
+    const needsRelay = config.tunnelProvider === 'noma-relay';
+    if (needsRelay && !relayUrl) {
       throw new NomaError('RELAY_NOT_CONFIGURED', 'No relay address is configured.', {
         hint: 'Enter a relay address, for example tls://relay.example.com:7444, or run your own relay with "noma relay serve".',
       });
@@ -486,7 +494,7 @@ export class ExternalAccessService {
     const existing = this.tunnelTargets.get(serverId);
     if (existing) {
       const running = this.tunnelStatus.get(serverId);
-      if (existing.tunnelId === row?.tunnelId && existing.port === server.port && existing.relayUrl === relayUrl && running?.state === 'connected') {
+      if (existing.tunnelId === row?.tunnelId && existing.port === server.port && existing.relayUrl === (relayUrl ?? '') && existing.providerId === config.tunnelProvider && running?.state === 'connected') {
         return this.getView(serverId);
       }
       await this.stopTunnelFor(serverId, 'Tunnel restarted');
@@ -522,13 +530,13 @@ export class ExternalAccessService {
         serverId,
         tunnelId,
         token: creds.token,
-        relayUrl,
+        relayUrl: relayUrl ?? '',
         targetHost: '127.0.0.1',
         targetPort: server.port,
         onStatus: apply,
         log: (message) => this.deps.logger.info('tunnel', `${serverId}: ${message}`),
       });
-      this.tunnelTargets.set(serverId, { tunnelId, port: server.port, relayUrl, providerId: config.tunnelProvider });
+      this.tunnelTargets.set(serverId, { tunnelId, port: server.port, relayUrl: relayUrl ?? '', providerId: config.tunnelProvider });
       const current = this.tunnelStatus.get(serverId);
       if (current) this.tunnelStatus.set(serverId, { ...current, state: 'connected', publicAddress: tunnel.publicAddress, reason: null, lastError: null });
       this.deps.activity('external_connected', `External access connected for "${server.name}"${tunnel.publicAddress ? ` at ${tunnel.publicAddress}` : ''}`, serverId);
@@ -543,7 +551,7 @@ export class ExternalAccessService {
       this.deps.logger.warn('tunnel', `${serverId}: tunnel connection failed: ${message}`);
       this.emit(serverId, 'tunnel');
       throw new NomaError('TUNNEL_FAILED', `The tunnel could not connect: ${message}`, {
-        hint: 'Check the relay address, make sure the relay is running, and try again.',
+        hint: 'Check your internet connection, the tunnel provider status, and try again.',
       });
     }
   }
@@ -865,7 +873,7 @@ export class ExternalAccessService {
       else statusLine = 'Not connected';
     } else if (tunnelConnected) statusLine = 'Connected';
     else if (tunnel.state === 'connecting' || tunnel.state === 'reconnecting') statusLine = 'Connecting...';
-    else if (tunnel.state === 'error') statusLine = tunnel.revoked ? 'Tunnel revoked' : 'Disconnected';
+    else if (tunnel.state === 'error') statusLine = tunnel.revoked ? 'Tunnel revoked' : 'Connection failed';
     else statusLine = 'Not connected';
 
     const portForwarding: PortForwardingView = {

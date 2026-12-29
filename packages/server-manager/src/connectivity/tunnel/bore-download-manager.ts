@@ -35,12 +35,45 @@ export class BoreDownloadManager {
   private info: BoreDownloadInfo | null = null;
   private error: string | null = null;
 
-  getState(): BoreDownloadState { return this.state; }
+  /**
+   * The download state lives in memory, but the file can be removed or locked by Windows Security
+   * or antivirus after the download. Re-check the real file before reporting "ready".
+   */
+  private syncWithDisk(): void {
+    if (this.state !== 'ready' || !this.info?.filePath) return;
+    let readable = false;
+    try {
+      fsSync.accessSync(this.info.filePath, fsSync.constants.R_OK);
+      readable = true;
+    } catch {
+      readable = false;
+    }
+    if (!readable) {
+      this.state = 'failed';
+      this.progress = null;
+      this.info = null;
+      this.error = 'The Bore client file is missing or locked. Windows Security or antivirus may have removed or blocked bore.exe. Allow bore.exe in Windows Security, then download it again.';
+    }
+  }
+
+  /** Called when the Bore client cannot be run, so the card offers a fresh download instead of a false "ready". */
+  markFailed(error: string): BoreDownloadStatus {
+    if (this.state === 'ready' || this.state === 'downloading') {
+      this.state = 'failed';
+      this.progress = null;
+      this.info = null;
+      this.error = error;
+    }
+    return this.getStatus();
+  }
+
+  getState(): BoreDownloadState { this.syncWithDisk(); return this.state; }
   getProgress(): number | null { return this.progress; }
   getInfo(): BoreDownloadInfo | null { return this.info; }
   getError(): string | null { return this.error; }
 
   getStatus(): BoreDownloadStatus {
+    this.syncWithDisk();
     return { state: this.state, progress: this.progress, info: this.info, error: this.error };
   }
 
@@ -102,7 +135,14 @@ export class BoreDownloadManager {
       await this.extractBore(zipPath, dataDir);
       await fs.rm(zipPath, { force: true }).catch(() => undefined);
 
-      // 6. Record version and checksum
+      // 6. Confirm the real file can be read before reporting ready.
+      try {
+        await fs.access(filePath, fsSync.constants.R_OK);
+      } catch {
+        throw new NomaError('BORE_CLIENT_BLOCKED', 'The downloaded Bore client file is missing or locked. Windows Security or antivirus may have removed or blocked bore.exe. Allow bore.exe in Windows Security, then try again.');
+      }
+
+      // 7. Record version and checksum
       this.info = { version, url: downloadUrl, filePath, checksum };
       this.state = 'ready';
       this.progress = 100;

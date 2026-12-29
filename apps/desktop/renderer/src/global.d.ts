@@ -1,4 +1,13 @@
-import type { NomaEvent } from '@noma/shared';
+import type {
+  AppDataDeletePlan,
+  AppDataDeleteResult,
+  AppDataDeleteScope,
+  LegalGateState,
+  AppRepairState,
+  AppUpdateInterval,
+  AppUpdateState,
+  NomaEvent,
+} from '@noma/shared';
 
 export interface NomaBridge {
   request(
@@ -20,6 +29,18 @@ export interface NomaBridge {
   uploadFile(serverId: string, dirPath: string, fileName: string, filePath: string): Promise<{ ok: true; data: unknown } | { ok: false; error: { code: string; message: string; hint: string | null } }>;
   uploadWorldArchive(serverId: string, folder: string, archiveFile: string): Promise<{ ok: true; data: unknown } | { ok: false; error: { code: string; message: string; hint: string | null } }>;
   downloadToFile(apiPath: string, defaultName: string): Promise<{ ok: boolean; path?: string; message?: string; hint?: string | null; canceled?: boolean }>;
+  getUpdateState(): Promise<AppUpdateState>;
+  setUpdateInterval(interval: AppUpdateInterval): Promise<AppUpdateState>;
+  checkForUpdatesNow(): Promise<AppUpdateState>;
+  openUpdate(kind: 'download' | 'page'): Promise<boolean>;
+  onUpdateState(callback: (state: AppUpdateState) => void): () => void;
+  getLegalState(): Promise<LegalGateState>;
+  acceptLegal(): Promise<LegalGateState>;
+  getDataDeletePlan(scope: AppDataDeleteScope): Promise<AppDataDeletePlan>;
+  deleteAppData(scope: AppDataDeleteScope, confirm: string, relaunch?: boolean): Promise<AppDataDeleteResult>;
+  getRepairState(): Promise<AppRepairState | null>;
+  startRepair(): Promise<AppRepairState | null>;
+  onRepairState(callback: (state: AppRepairState) => void): () => void;
   onEvent(callback: (event: NomaEvent | { type: 'hello'; data: unknown }) => void): () => void;
 }
 

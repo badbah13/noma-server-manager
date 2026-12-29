@@ -7,6 +7,11 @@ node_modules/
 dist/
 out/
 build/
+# Desktop installer build scripts are source files, not build output
+!apps/desktop/build/
+apps/desktop/build/*
+!apps/desktop/build/installer.nsh
+!apps/desktop/build/stop-noma-service.ps1
 .vite/
 coverage/
 *.tsbuildinfo

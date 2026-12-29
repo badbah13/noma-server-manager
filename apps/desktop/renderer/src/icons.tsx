@@ -168,6 +168,11 @@ export const Icon = {
       <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
     </Svg>
   ),
+  Download: () => (
+    <Svg>
+      <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" />
+    </Svg>
+  ),
   Info: () => (
     <Svg>
       <circle cx="12" cy="12" r="9" />

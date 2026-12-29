@@ -4,7 +4,7 @@ appId: com.noma.servermanager
 productName: Noma Server Manager
 copyright: Copyright © 2026 Noma Server Manager
 directories:
-  output: ../../release
+  output: ../../release/${version}
   buildResources: build
 files:
   - dist/**/*

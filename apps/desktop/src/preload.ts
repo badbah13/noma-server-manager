@@ -1,4 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  AppDataDeletePlan,
+  AppDataDeleteResult,
+  AppDataDeleteScope,
+  LegalGateState,
+  AppRepairState,
+  AppUpdateInterval,
+  AppUpdateState,
+} from '@noma/shared';
 
 const nomaApi = {
   request: (method: string, path: string, body?: unknown, timeoutMs?: number): Promise<{ ok: true; data: unknown } | { ok: false; error: { code: string; message: string; hint: string | null } }> =>
@@ -22,6 +31,31 @@ const nomaApi = {
   uploadWorldArchive: (serverId: string, folder: string, archiveFile: string) => ipcRenderer.invoke('noma:upload-world', { serverId, folder, archiveFile }),
   downloadToFile: (apiPath: string, defaultName: string): Promise<{ ok: boolean; path?: string; message?: string; hint?: string | null; canceled?: boolean }> =>
     ipcRenderer.invoke('noma:download', { apiPath, defaultName }),
+
+  getUpdateState: (): Promise<AppUpdateState> => ipcRenderer.invoke('noma:update-state'),
+  setUpdateInterval: (interval: AppUpdateInterval): Promise<AppUpdateState> => ipcRenderer.invoke('noma:update-interval', interval),
+  checkForUpdatesNow: (): Promise<AppUpdateState> => ipcRenderer.invoke('noma:update-check'),
+  openUpdate: (kind: 'download' | 'page'): Promise<boolean> => ipcRenderer.invoke('noma:update-open', kind),
+  onUpdateState: (callback: (state: AppUpdateState) => void): (() => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, state: AppUpdateState) => callback(state);
+    ipcRenderer.on('noma:update-state', listener);
+    return () => ipcRenderer.removeListener('noma:update-state', listener);
+  },
+
+  getLegalState: (): Promise<LegalGateState> => ipcRenderer.invoke('noma:legal-state'),
+  acceptLegal: (): Promise<LegalGateState> => ipcRenderer.invoke('noma:legal-accept'),
+
+  getDataDeletePlan: (scope: AppDataDeleteScope): Promise<AppDataDeletePlan> => ipcRenderer.invoke('noma:data-plan', scope),
+  deleteAppData: (scope: AppDataDeleteScope, confirm: string, relaunch = true): Promise<AppDataDeleteResult> =>
+    ipcRenderer.invoke('noma:data-delete', { scope, confirm, relaunch }),
+
+  getRepairState: (): Promise<AppRepairState | null> => ipcRenderer.invoke('noma:repair-state'),
+  startRepair: (): Promise<AppRepairState | null> => ipcRenderer.invoke('noma:repair-start'),
+  onRepairState: (callback: (state: AppRepairState) => void): (() => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, state: AppRepairState) => callback(state);
+    ipcRenderer.on('noma:repair-state', listener);
+    return () => ipcRenderer.removeListener('noma:repair-state', listener);
+  },
 
   onEvent: (callback: (event: unknown) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, event: unknown) => callback(event);

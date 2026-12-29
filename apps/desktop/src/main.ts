@@ -1,6 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, shell } from 'electron';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {
   NomaClient,
@@ -10,12 +11,33 @@ import {
   resolveDataDir,
   type DaemonInfo,
 } from '@noma/server-manager';
-import { NomaError, toNomaError, type NomaEvent } from '@noma/shared';
+import {
+  NomaError,
+  buildDataDeletePlan,
+  expectedDataDeleteConfirmation,
+  toNomaError,
+  type AppDataDeletePlan,
+  type AppDataDeleteResult,
+  type AppDataDeleteScope,
+  type NomaEvent,
+} from '@noma/shared';
+import { AppUpdater } from './updater';
+import { AppRepair } from './repair';
+import { prepareDaemonRuntime } from './runtime';
+import { deleteNomaDataFolders } from './app-data';
+import { acceptLegalDocuments, getLegalGateState } from './legal';
 
-const APP_VERSION = '1.0.3';
+const APP_VERSION = '1.0.5';
 const dataDir = resolveDataDir();
 
 let mainWindow: BrowserWindow | null = null;
+const updater = new AppUpdater({ dataDir, currentVersion: APP_VERSION, getWindow: () => mainWindow });
+let repair: AppRepair | null = null;
+
+function localAppDataDir(): string {
+  if (process.env.LOCALAPPDATA) return process.env.LOCALAPPDATA;
+  return path.join(os.homedir(), 'AppData', 'Local');
+}
 // Kept in one object so TypeScript does not narrow the values to null across async calls.
 const svc: { client: NomaClient | null; info: DaemonInfo | null } = { client: null, info: null };
 
@@ -26,6 +48,43 @@ let eventsController: AbortController | null = null;
 let daemonStartPromise: Promise<void> | null = null;
 
 /** Writes a startup or renderer problem to the application log. Never throws. */
+function currentDataDeletePlan(scope: AppDataDeleteScope): AppDataDeletePlan {
+  return buildDataDeletePlan({ scope, dataDir, localAppData: localAppDataDir() });
+}
+
+/** Stops the local Noma service cleanly before its data folder is removed. */
+async function stopDaemonForDataDelete(): Promise<void> {
+  dataDeleteInProgress = true;
+  eventsController?.abort();
+  eventsController = null;
+  const info = svc.info ?? readDaemonInfo(dataDir);
+  svc.client = null;
+  svc.info = null;
+  if (!info) return;
+  try {
+    const client = new NomaClient({ baseUrl: info.url, token: info.token });
+    await client.request('POST', '/api/daemon/shutdown', {}, { timeoutMs: 5000 });
+  } catch {
+    // The service may already be stopped.
+  }
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    let alive = true;
+    try {
+      process.kill(info.pid, 0);
+    } catch {
+      alive = false;
+    }
+    if (!alive) return;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  try {
+    process.kill(info.pid);
+  } catch {
+    // ignore
+  }
+}
+
 function logDesktopError(message: string): void {
   try {
     const dir = path.join(dataDir, 'logs', 'application');
@@ -200,7 +259,7 @@ async function runSmoke(outputDir: string): Promise<void> {
 }
 
 async function startDaemon(): Promise<void> {
-  const wasmPath = distPath('..', 'daemon', 'sql-wasm.wasm');
+  const sourceWasmPath = distPath('..', 'daemon', 'sql-wasm.wasm');
   const daemonEntry = distPath('..', 'daemon', 'daemon.cjs');
   if (!fs.existsSync(daemonEntry)) {
     throw new NomaError('DAEMON_FAILED', 'The Noma service files are missing from this installation.', {
@@ -208,13 +267,37 @@ async function startDaemon(): Promise<void> {
       details: daemonEntry,
     });
   }
+  let spawnCommand = process.execPath;
+  let spawnArgs = [daemonEntry];
+  let wasmPath = sourceWasmPath;
+  // Installed Windows app: run the service from a separate local runtime folder so the installer
+  // can replace program files during "Fix app" without stopping the service or its servers.
+  if (process.platform === 'win32' && app.isPackaged && !process.env.PORTABLE_EXECUTABLE_FILE) {
+    try {
+      const runtime = prepareDaemonRuntime({
+        localAppData: localAppDataDir(),
+        version: APP_VERSION,
+        exePath: process.execPath,
+        daemonEntry,
+        wasmPath: sourceWasmPath,
+      });
+      spawnCommand = runtime.command;
+      spawnArgs = runtime.args;
+      wasmPath = runtime.wasmPath;
+    } catch (e) {
+      throw new NomaError('DAEMON_FAILED', 'The local Noma service runtime could not be prepared.', {
+        hint: 'Check free disk space, then try again.',
+        details: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
   const existing = readDaemonInfo(dataDir);
   const result = await ensureDaemon({
     dataDir,
     wasmPath,
     spawn: {
-      command: process.execPath,
-      args: [daemonEntry],
+      command: spawnCommand,
+      args: spawnArgs,
       env: { ELECTRON_RUN_AS_NODE: '1', NOMA_SQL_WASM: wasmPath, NOMA_APP_VERSION: APP_VERSION },
     },
   });
@@ -266,10 +349,11 @@ function notifyRendererDaemonReconnected(): void {
 }
 
 let followingDaemon = false;
+let dataDeleteInProgress = false;
 
 /** After the event stream drops, switches to the daemon written in daemon.json when it differs from the current one. */
 async function followDaemonChange(): Promise<void> {
-  if (followingDaemon) return;
+  if (followingDaemon || dataDeleteInProgress) return;
   const next = readDaemonInfo(dataDir);
   if (!daemonChanged(svc.info, next)) return;
   followingDaemon = true;
@@ -285,6 +369,7 @@ async function followDaemonChange(): Promise<void> {
 }
 
 function ensureDaemonStarted(): Promise<void> {
+  if (dataDeleteInProgress) return Promise.resolve();
   if (svc.client && svc.info) return Promise.resolve();
   if (!daemonStartPromise) {
     daemonStartPromise = startDaemon().finally(() => {
@@ -341,6 +426,75 @@ async function handleRequest(payload: RequestPayload): Promise<{ ok: true; data:
 
 function registerIpc(): void {
   ipcMain.handle('noma:request', (_e, payload: RequestPayload) => handleRequest(payload));
+
+  ipcMain.handle('noma:update-state', () => updater.getState());
+  ipcMain.handle('noma:update-interval', (_e, interval: unknown) => updater.setUpdateInterval(interval));
+  ipcMain.handle('noma:update-check', () => updater.checkNow());
+  ipcMain.handle('noma:update-open', (_e, kind: unknown) => updater.openUpdate(kind === 'page' ? 'page' : 'download'));
+
+  ipcMain.handle('noma:repair-state', () => repair?.getState() ?? null);
+  ipcMain.handle('noma:repair-start', () => (repair ? repair.startRepair() : null));
+
+  // Terms and Privacy acceptance lives in the data folder. The local service and the phone remote
+  // keep running while the desktop accept screen is shown, so accepting does not block them.
+  ipcMain.handle('noma:legal-state', () => getLegalGateState(dataDir));
+  ipcMain.handle('noma:legal-accept', () => {
+    acceptLegalDocuments(dataDir);
+    return getLegalGateState(dataDir);
+  });
+
+  ipcMain.handle('noma:data-plan', (_e, scope: unknown) => {
+    const chosen: AppDataDeleteScope = scope === 'delete-all' ? 'delete-all' : 'reset';
+    return currentDataDeletePlan(chosen);
+  });
+  ipcMain.handle('noma:data-delete', async (_e, payload: unknown): Promise<AppDataDeleteResult> => {
+    const p = (payload ?? {}) as { scope?: unknown; confirm?: unknown; relaunch?: unknown };
+    const scope: AppDataDeleteScope | null = p.scope === 'reset' || p.scope === 'delete-all' ? p.scope : null;
+    if (!scope) {
+      return { ok: false, scope: 'reset', message: 'The data delete choice is not valid. Nothing was deleted.', failed: [], restarting: false };
+    }
+    const expected = expectedDataDeleteConfirmation(scope);
+    if (typeof p.confirm !== 'string' || p.confirm.trim().toUpperCase() !== expected) {
+      return { ok: false, scope, message: `Type ${expected} to confirm. Nothing was deleted.`, failed: [], restarting: false };
+    }
+    let plan: AppDataDeletePlan;
+    try {
+      plan = currentDataDeletePlan(scope);
+    } catch (e) {
+      return {
+        ok: false,
+        scope,
+        message: e instanceof Error ? e.message : 'Noma refused to delete these folders. Nothing was deleted.',
+        failed: [],
+        restarting: false,
+      };
+    }
+    await stopDaemonForDataDelete();
+    const result = await deleteNomaDataFolders(plan);
+    if (!result.ok) {
+      dataDeleteInProgress = false;
+      return result;
+    }
+    const relaunch = p.relaunch !== false;
+    if (relaunch) {
+      result.restarting = true;
+      result.message =
+        scope === 'reset'
+          ? 'Noma app data was reset. Noma will restart now.'
+          : 'All Noma data was deleted. Noma will restart now.';
+      setTimeout(() => {
+        try {
+          app.relaunch();
+        } catch {
+          // ignore
+        }
+        app.exit(0);
+      }, 1400);
+    } else {
+      result.message = scope === 'reset' ? 'Noma app data was reset.' : 'All Noma data was deleted.';
+    }
+    return result;
+  });
 
   ipcMain.handle('noma:info', () => ({
     version: APP_VERSION,
@@ -530,11 +684,25 @@ function createWindow(): void {
 app.whenReady().then(() => {
   // Lets Windows group the window under the app's own taskbar identity and icon.
   if (process.platform === 'win32') app.setAppUserModelId('com.noma.servermanager');
+  repair = new AppRepair({
+    dataDir,
+    currentVersion: APP_VERSION,
+    getWindow: () => mainWindow,
+    localAppData: localAppDataDir(),
+    installDir: path.dirname(app.getPath('exe')),
+    appExe: app.getPath('exe'),
+    isPackaged: app.isPackaged,
+    isPortable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
+    appPid: process.pid,
+  });
   setupMenu();
   registerIpc();
   // Open the window first so the React interface mounts immediately. The local service starts in
   // the background; the interface shows its own loading state and a retry option on errors.
   createWindow();
+  // Update check runs in the background and never blocks the window or the local service.
+  updater.start();
+  repair.start();
   void ensureDaemonStarted().catch((e) => {
     const nerr = toNomaError(e);
     logDesktopError(`Local service start failed: ${nerr.message}${nerr.hint ? ` (${nerr.hint})` : ''}`);
@@ -549,6 +717,8 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  updater.stop();
+  repair?.stop();
   eventsController?.abort();
 });
 

@@ -1,5 +1,9 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { selectBoreAsset, boreInstallPath } from '../src/connectivity/tunnel/bore-download';
+import { BoreDownloadManager } from '../src/connectivity/tunnel/bore-download-manager';
 
 describe('Bore download: select asset', () => {
   it('picks the v0.6.0-style asset name', () => {
@@ -81,5 +85,34 @@ describe('Bore install path', () => {
     expect(result).toContain('bore.exe');
     expect(result).toContain('NomaServerManager');
     expect(result.endsWith('bore.exe')).toBe(true);
+  });
+});
+
+describe('Bore download state vs real file', () => {
+  it('reports failed, not ready, when the downloaded file is gone', () => {
+    const mgr = new BoreDownloadManager();
+    (mgr as unknown as { state: string }).state = 'ready';
+    (mgr as unknown as { info: unknown }).info = { version: '0.6.0', url: 'x', filePath: path.join(os.tmpdir(), `missing-bore-${Date.now()}.exe`), checksum: 'x' };
+    const status = mgr.getStatus();
+    expect(status.state).toBe('failed');
+    expect(status.info).toBeNull();
+    expect(status.error).toMatch(/Windows Security/i);
+  });
+
+  it('marks a ready client as failed when it cannot be run', () => {
+    const file = path.join(os.tmpdir(), `bore-ready-${Date.now()}.exe`);
+    fs.writeFileSync(file, 'placeholder');
+    try {
+      const mgr = new BoreDownloadManager();
+      (mgr as unknown as { state: string }).state = 'ready';
+      (mgr as unknown as { info: unknown }).info = { version: '0.6.0', url: 'x', filePath: file, checksum: 'x' };
+      expect(mgr.getStatus().state).toBe('ready');
+      const failed = mgr.markFailed('The Bore client could not be read or run (UNKNOWN). Windows Security or antivirus may have blocked bore.exe.');
+      expect(failed.state).toBe('failed');
+      expect(failed.error).toMatch(/Bore client could not be read or run/i);
+      expect(failed.info).toBeNull();
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
   });
 });

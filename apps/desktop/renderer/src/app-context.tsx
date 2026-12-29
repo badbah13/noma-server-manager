@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { AppSettings, JavaRuntime, ServerSummary, SystemInfo } from '@noma/shared';
+import type { AppRepairState, AppSettings, AppUpdateInterval, AppUpdateState, JavaRuntime, ServerSummary, SystemInfo } from '@noma/shared';
 
 export type Page =
   | 'dashboard'
@@ -55,6 +55,11 @@ export interface AppContextValue {
   openWizard: (mode: 'create' | 'import') => void;
   /** Incremented when backups, mods, plugins or schedules change. */
   tick: number;
+  updateState: AppUpdateState | null;
+  setUpdateInterval: (interval: AppUpdateInterval) => Promise<void>;
+  checkForUpdatesNow: () => Promise<AppUpdateState | null>;
+  repairState: AppRepairState | null;
+  startRepair: () => Promise<AppRepairState | null>;
 }
 
 export const AppCtx = createContext<AppContextValue | null>(null);

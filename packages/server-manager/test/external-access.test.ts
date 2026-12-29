@@ -637,17 +637,41 @@ describe('external access service', () => {
     expect(providerBody.providers.map((p) => p.id)).toContain('noma-relay');
   });
 
-  it('keeps tunnel credentials hidden on the server summary and rejects connect without a relay', async () => {
+  it('uses Bore.pub for the tunnel method without a relay address and fails clearly when the Bore client is missing', async () => {
     const s = await setupContext();
     if (!s) return;
     const { manager, server } = s.ctx;
+    // A saved tunnel config without any relay address is an old Bore.pub config. It must not ask for a relay.
     await manager.externalAccess.updateConfig(server.id, { method: 'tunnel' });
-    await expect(manager.externalAccess.connectTunnel(server.id)).rejects.toThrow(/No relay address/i);
+    const before = await manager.externalAccess.getView(server.id);
+    expect(before.config.tunnelProvider).toBe('bore');
+    await expect(manager.externalAccess.connectTunnel(server.id)).rejects.toThrow(/Bore client is not installed/i);
+    const after = await manager.externalAccess.getView(server.id);
+    expect(after.statusLine).toBe('Connection failed');
+    expect(after.tunnel.state).toBe('error');
+    expect(after.tunnel.provider).toBe('bore');
+    expect(after.tunnel.lastError).toMatch(/Bore client is not installed/i);
+    expect(after.connected).toBe(false);
     const summary = manager.listServerSummaries()[0]!;
     expect(summary.externalAccess.address).toBeNull();
     expect(summary.externalAccess.connected).toBe(false);
     expect(summary.externalAccess.isPublic).toBe(false);
     expect(JSON.stringify(summary)).not.toContain('tunnelSecret');
+  });
+
+  it('keeps the Noma Relay provider separate and stores the chosen Bore.pub provider', async () => {
+    const s = await setupContext();
+    if (!s) return;
+    const { manager, server } = s.ctx;
+    const bore = await manager.externalAccess.updateConfig(server.id, { method: 'tunnel', tunnelProvider: 'bore' });
+    expect(bore.config.method).toBe('tunnel');
+    expect(bore.config.tunnelProvider).toBe('bore');
+
+    // Noma Relay still needs a relay address, and says so plainly.
+    const relay = await manager.externalAccess.updateConfig(server.id, { method: 'relay' });
+    expect(relay.config.method).toBe('relay');
+    expect(relay.config.tunnelProvider).toBe('noma-relay');
+    await expect(manager.externalAccess.connectTunnel(server.id)).rejects.toThrow(/No relay address/i);
   });
 
   it('generates tunnel credentials with valid ids and tokens', () => {

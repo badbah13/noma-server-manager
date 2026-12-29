@@ -1,6 +1,20 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import fsSync from 'node:fs';
 import type { Tunnel, TunnelConfig, TunnelProvider, TunnelStatus } from './provider';
 import { emptyTunnelStatus } from './provider';
+
+/** How long a new bore process may take to print its public address. */
+const BORE_START_TIMEOUT_MS = 15_000;
+
+function boreBinaryError(binary: string, error: NodeJS.ErrnoException): string {
+  if (error.code === 'ENOENT') {
+    return `The Bore client is not installed (${binary}). Download the Bore client again, then try again.`;
+  }
+  if (error.code === 'EACCES' || error.code === 'EPERM' || error.code === 'UNKNOWN') {
+    return `The Bore client could not be read or run (${error.code}). Windows Security or antivirus may have blocked bore.exe. Allow bore.exe in Windows Security, then try again.`;
+  }
+  return `The Bore client could not be started: ${error.message}`;
+}
 
 export interface BoreAddress {
   host: string;
@@ -54,6 +68,7 @@ export class BoreClient {
   private restarts = 0;
   private stopped = false;
   private stdoutBuffer = '';
+  private stderrBuffer = '';
 
   constructor(options: BoreClientOptions) {
     this.options = {
@@ -96,68 +111,116 @@ export class BoreClient {
     this.stopped = false;
     if (this.child) return parseBorePublicAddress(this.stdoutBuffer);
     this.stdoutBuffer = '';
+    this.stderrBuffer = '';
     this.setStatus({ ...emptyTunnelStatus('Starting bore...'), state: 'connecting', attempts: this.restarts + 1 });
+    const binary = this.options.binary;
+    if (binary !== 'bore') {
+      try {
+        fsSync.accessSync(binary, fsSync.constants.R_OK);
+      } catch (e) {
+        const err = e as NodeJS.ErrnoException;
+        const message = err.code === 'ENOENT'
+          ? `The Bore client file is missing (${binary}). Download the Bore client again, then try again.`
+          : boreBinaryError(binary, err);
+        this.options.log?.(`bore binary check failed: ${message}`);
+        this.setStatus({ ...emptyTunnelStatus('Bore client not available'), state: 'error', reason: message, lastError: message });
+        return null;
+      }
+    }
     const args = ['local', String(this.options.localPort), '--to', this.options.to];
     if (this.options.localHost && this.options.localHost !== '127.0.0.1') {
       args.push('--local-host', this.options.localHost);
     }
     try {
-      this.child = spawn(this.options.binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      this.child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (e) {
-      this.setStatus({ ...emptyTunnelStatus('bore could not be started'), state: 'error', reason: (e as Error).message, lastError: (e as Error).message });
+      const message = boreBinaryError(binary, e as NodeJS.ErrnoException);
+      this.setStatus({ ...emptyTunnelStatus('bore could not be started'), state: 'error', reason: message, lastError: message });
       return null;
     }
     const child = this.child;
-    child.stdout?.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
-      this.stdoutBuffer += text;
-      this.options.log?.(`bore stdout: ${text.trim()}`);
-      const address = parseBorePublicAddress(this.stdoutBuffer);
-      if (address && this.status.state !== 'connected') {
+    const result = await new Promise<BoreAddress | null>((resolve) => {
+      let settled = false;
+      let timer: NodeJS.Timeout | null = null;
+      const finish = (address: BoreAddress | null): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(address);
+      };
+      const stderrTail = (): string => this.stderrBuffer.trim().split(/\r?\n/).slice(-2).join(' ').slice(0, 300);
+      timer = setTimeout(() => {
+        if (settled) return;
+        const tail = stderrTail();
+        const message = `Bore did not answer in time. bore.pub may be blocked on this network or not reachable.${tail ? ` (${tail})` : ''}`;
+        this.options.log?.(`bore start timed out: ${message}`);
+        this.setStatus({ ...emptyTunnelStatus('Bore timed out'), state: 'error', reason: message, lastError: message, attempts: this.status.attempts });
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+        this.child = null;
+        finish(null);
+      }, BORE_START_TIMEOUT_MS);
+      timer.unref?.();
+      child.stdout?.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf8');
+        this.stdoutBuffer += text;
+        this.options.log?.(`bore stdout: ${text.trim()}`);
+        const address = parseBorePublicAddress(this.stdoutBuffer);
+        if (address && this.status.state !== 'connected') {
+          this.setStatus({
+            ...this.status,
+            state: 'connected',
+            publicAddress: address.display,
+            reason: null,
+            lastError: null,
+            connectedAt: new Date().toISOString(),
+          });
+          finish(address);
+        }
+      });
+      child.stderr?.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf8');
+        this.stderrBuffer += text;
+        this.options.log?.(`bore stderr: ${text.trim()}`);
+        if (this.status.state !== 'connected' && this.status.state !== 'error') {
+          const tail = stderrTail();
+          this.setStatus({ ...this.status, reason: tail || this.status.reason, lastError: tail || this.status.lastError });
+        }
+      });
+      child.on('error', (err: NodeJS.ErrnoException) => {
+        this.options.log?.(`bore error: ${err.message}`);
+        this.child = null;
+        if (!this.stopped && this.status.state !== 'connected') {
+          const message = boreBinaryError(binary, err);
+          this.setStatus({ ...emptyTunnelStatus('bore failed to start'), state: 'error', reason: message, lastError: message, attempts: this.status.attempts });
+        }
+        finish(null);
+      });
+      child.on('exit', (code, signal) => {
+        this.options.log?.(`bore exited: code=${code} signal=${signal}`);
+        this.child = null;
+        if (this.stopped) {
+          this.setStatus({ ...emptyTunnelStatus('Stopped'), state: 'disconnected', reason: null });
+          finish(null);
+          return;
+        }
+        const tail = stderrTail();
+        const message = `bore exited (code ${code ?? signal ?? 'unknown'})${tail ? `: ${tail}` : ''}`;
+        this.restarts += 1;
         this.setStatus({
-          ...this.status,
-          state: 'connected',
-          publicAddress: address.display,
-          reason: null,
-          lastError: null,
-          connectedAt: new Date().toISOString(),
+          ...emptyTunnelStatus('bore stopped unexpectedly'),
+          state: 'error',
+          reason: message,
+          lastError: message,
+          attempts: this.restarts,
         });
-      }
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
-      this.options.log?.(`bore stderr: ${text.trim()}`);
-      if (this.status.state !== 'connected') {
-        this.setStatus({ ...this.status, reason: text.trim() || this.status.reason });
-      }
-    });
-    child.on('error', (err) => {
-      this.options.log?.(`bore error: ${err.message}`);
-      if (!this.stopped) {
-        this.setStatus({ ...emptyTunnelStatus('bore failed to start'), state: 'error', reason: err.message, lastError: err.message });
-      }
-      this.child = null;
-    });
-    child.on('exit', (code, signal) => {
-      this.options.log?.(`bore exited: code=${code} signal=${signal}`);
-      const wasConnected = this.status.state === 'connected';
-      this.child = null;
-      if (this.stopped) {
-        this.setStatus({ ...emptyTunnelStatus('Stopped'), state: 'disconnected', reason: null });
-        return;
-      }
-      this.restarts += 1;
-      this.setStatus({
-        ...emptyTunnelStatus('bore stopped unexpectedly'),
-        state: 'reconnecting',
-        reason: `bore exited (code ${code ?? signal ?? 'unknown'})`,
-        lastError: `bore exited (code ${code ?? signal ?? 'unknown'})`,
-        attempts: this.restarts,
+        finish(null);
       });
     });
-    // Give bore a short moment to print its address.
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    return parseBorePublicAddress(this.stdoutBuffer);
+    return result;
   }
 
   async stop(): Promise<void> {
@@ -206,10 +269,12 @@ export class BoreTunnelProvider implements TunnelProvider {
     });
     this.clients.set(config.tunnelId, client);
     const address = await client.start();
-    if (client.currentStatus.state !== 'connected' || !address) {
+    const status = client.currentStatus;
+    if (status.state !== 'connected' || !address) {
+      const reason = status.lastError ?? status.reason ?? 'The Bore client could not be started. Download the Bore client, then try again.';
       await client.stop().catch(() => undefined);
       this.clients.delete(config.tunnelId);
-      throw new Error(client.currentStatus.lastError ?? client.currentStatus.reason ?? 'Bore could not be started. Is the bore client installed?');
+      throw new Error(reason);
     }
     return { id: config.tunnelId, publicAddress: address.display };
   }

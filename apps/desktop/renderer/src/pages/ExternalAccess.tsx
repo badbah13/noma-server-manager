@@ -85,12 +85,12 @@ export function ExternalAccessPage(): ReactNode {
   useEffect(() => {
     async function loadBoreStatus() {
       try {
-        const res = await apiGet(`/api/servers/${server.id}/external-access/bore-download/status`, 10_000);
+        const res = await apiGet<{ state: string; progress: number | null; error: string | null; info: { version: string } | null }>(`/api/servers/${server.id}/external-access/bore-download/status`, 10_000);
         setBoreStatus({
-          state: res.data.state,
-          progress: res.data.progress,
-          error: res.data.error,
-          info: res.data.info ?? null,n        });
+          state: res.state,
+          progress: res.progress,
+          error: res.error,
+          info: res.info ?? null,n        });
       } catch {
         // keep previous state if API fails
       }
@@ -134,6 +134,12 @@ export function ExternalAccessPage(): ReactNode {
       if (name === 'rotate') toast('New tunnel credentials were created. Connect again to use them.', 'success');
     } catch (e) {
       setError(errorText(e));
+      // Read the real tunnel state (failed state, reason) so the card shows it at once.
+      try {
+        await view.reload();
+      } catch {
+        // keep the error text
+      }
     } finally {
       setBusy(null);
     }
@@ -195,24 +201,22 @@ export function ExternalAccessPage(): ReactNode {
   // Bore download status helpers
   const loadBoreStatus = async () => {
     try {
-      const res = await apiGet(`/api/servers/${server.id}/external-access/bore-download/status`, 10_000);
+      const res = await apiGet<{ state: string; progress: number | null; error: string | null; info: { version: string } | null }>(`/api/servers/${server.id}/external-access/bore-download/status`, 10_000);
       setBoreStatus({
-        state: res.data.state,
-        progress: res.data.progress,
-        error: res.data.error,
-        info: res.data.info ?? null,
+        state: res.state,
+        progress: res.progress,
+        error: res.error,
+        info: res.info ?? null,
       });
     } catch {
       // keep previous state if API fails (do not reset to not-installed)
     }
   };
   useEffect(() => {
+    // Re-check the real bore.exe status on every view refresh (the view polls every 5 seconds),
+    // because Windows Security or antivirus can remove or lock bore.exe after the download.
     loadBoreStatus();
-    if (boreStatus?.state === 'downloading') {
-      const interval = setInterval(loadBoreStatus, 3000);
-      return () => clearInterval(interval);
-    }
-  }, [tick, boreStatus?.state]);
+  }, [view.data, server.id]);
 
   const downloadBore = async () => {
     setBoreBusy(true);
@@ -328,7 +332,21 @@ export function ExternalAccessPage(): ReactNode {
                 const blocked = isBedrock && (m.id === 'tunnel' || m.id === 'relay');
                 return (
                   <label key={m.id} className="radio-row" style={blocked ? { opacity: 0.65 } : undefined}>
-                    <input type="radio" name="external-method" checked={method === m.id} onChange={() => void patchConfig({ method: m.id })} disabled={busy !== null || blocked} />
+                    <input
+                  type="radio"
+                  name="external-method"
+                  checked={method === m.id}
+                  onChange={() =>
+                    void patchConfig(
+                      m.id === 'tunnel'
+                        ? { method: 'tunnel', tunnelProvider: 'bore' }
+                        : m.id === 'relay'
+                          ? { method: 'relay', tunnelProvider: 'noma-relay' }
+                          : { method: m.id },
+                    )
+                  }
+                  disabled={busy !== null || blocked}
+                />
                     <div>
                       <div className="check-title">{m.title}</div>
                       <div className="small muted">{blocked ? 'Unavailable for Bedrock. Bedrock uses UDP. The current Noma Relay supports TCP only.' : m.detail}</div>
@@ -456,12 +474,35 @@ export function ExternalAccessPage(): ReactNode {
                     </Btn>
                   </>
                 ) : (
-                  <Btn small variant="primary" disabled={busy !== null || tunnel.state === 'connecting' || tunnel.state === 'reconnecting' || !boreStatus || boreStatus.state !== 'ready'} onClick={() => void action(tunnel.state === 'error' ? 'reconnect' : 'connect')}>
-                    {busy === 'connect' || busy === 'reconnect' ? 'Connecting...' : tunnel.state === 'error' ? 'Reconnect' : 'Connect tunnel'}
+                  <Btn
+                    small
+                    variant="primary"
+                    disabled={busy !== null || tunnel.state === 'connecting' || tunnel.state === 'reconnecting' || (method === 'tunnel' && boreStatus?.state !== 'ready')}
+                    onClick={() => void action(tunnel.state === 'error' ? 'reconnect' : 'connect')}
+                  >
+                    {busy === 'connect' || busy === 'reconnect' ? 'Connecting...' : tunnel.state === 'error' ? 'Retry' : 'Connect tunnel'}
                   </Btn>
                 )
               }
             >
+              {error ? (
+                <Notice level="error">
+                  <span className="small">{error}</span>
+                </Notice>
+              ) : null}
+              {tunnel.state === 'error' ? (
+                <Notice level="error">
+                  <div className="row between wrap gap8">
+                    <div className="grow">
+                      <strong>Tunnel did not connect.</strong>
+                      <div className="small">{tunnel.lastError ?? tunnel.reason ?? 'Unknown error'}</div>
+                    </div>
+                    <Btn small variant="primary" disabled={busy !== null} onClick={() => void action('reconnect')}>
+                      {busy === 'reconnect' ? 'Retrying...' : 'Retry'}
+                    </Btn>
+                  </div>
+                </Notice>
+              ) : null}
               <div className="row gap12 wrap">
                 <div className="project-card grow" style={{ minWidth: 220 }}>
                   <div className="row gap8">
@@ -496,10 +537,11 @@ export function ExternalAccessPage(): ReactNode {
                   <dt>Tunnel ID</dt>
                   <dd className="mono break">{info.config.tunnelId ?? 'Created on first connect'}</dd>
                   <dt>Provider</dt>
-                  <dd>{method === 'relay' ? 'Noma Relay' : 'Tunnel (Noma Relay protocol)'}</dd>
+                  <dd>{info.config.tunnelProvider === 'bore' ? 'Bore.pub' : method === 'relay' ? 'Noma Relay' : 'Tunnel (Noma Relay protocol)'}</dd>
                 </dl>
               </div>
 
+              {method === 'relay' ? (
               <div className="grid2" style={{ marginTop: 12 }}>
                 <Field
                   label="Relay address"
@@ -524,6 +566,7 @@ export function ExternalAccessPage(): ReactNode {
                   </div>
                 </div>
               </div>
+              ) : null}
               <p className="small faint" style={{ marginBottom: 0 }}>
                 The tunnel forwards only TCP port {server.port} to the Minecraft server on this computer. It never exposes the Noma service, the daemon API, a shell or server files. It reconnects on its own with increasing delays when the connection is lost.
               </p>

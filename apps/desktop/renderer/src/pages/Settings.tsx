@@ -1,9 +1,20 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { AppSettings, DiscordSettingsView, JavaRuntime, ProfileInput, RuntimeInstallResult, ServerProfile } from '@noma/shared';
-import { NOTIFICATION_LABELS, NOTIFICATION_TYPES, formatBytes } from '@noma/shared';
+import type { AppDataDeletePlan, AppDataDeleteScope, AppSettings, AppUpdateInterval, DiscordSettingsView, JavaRuntime, LegalGateState, ProfileInput, RuntimeInstallResult, ServerProfile } from '@noma/shared';
+import {
+  APP_UPDATE_INTERVALS,
+  DATA_DELETE_KEEP_NOTE,
+  DATA_DELETE_SERVER_WARNING,
+  LEGAL_DOCUMENTS,
+  NOTIFICATION_LABELS,
+  NOTIFICATION_TYPES,
+  expectedDataDeleteConfirmation,
+  formatBytes,
+} from '@noma/shared';
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut, errorText, useLoad } from '../api';
 import { useApp } from '../app-context';
 import { Badge, Btn, Card, CopyBtn, ErrorNote, Field, Modal, Notice, Spinner, Toggle, toast, when } from '../ui';
+import { UpdateNotice } from '../update-notice';
+import { LegalDocumentContent } from '../legal';
 
 interface DesktopInfo {
   version: string;
@@ -38,9 +49,19 @@ export function SettingsPage(): ReactNode {
   const profiles = useLoad<{ profiles: ServerProfile[] }>(() => apiGet('/api/profiles'), []);
   const [profileModal, setProfileModal] = useState(false);
   const [uninstallOpen, setUninstallOpen] = useState(false);
+  const [repairOpen, setRepairOpen] = useState(false);
   const [uninstallChoice, setUninstallChoice] = useState<'keep' | 'remove'>('keep');
   const [uninstallConfirm, setUninstallConfirm] = useState('');
   const [uninstallBusy, setUninstallBusy] = useState(false);
+  const [uninstallError, setUninstallError] = useState<string | null>(null);
+  const [dataModal, setDataModal] = useState<AppDataDeleteScope | null>(null);
+  const [dataPlans, setDataPlans] = useState<{ reset: AppDataDeletePlan | null; deleteAll: AppDataDeletePlan | null }>({ reset: null, deleteAll: null });
+  const [dataConfirm, setDataConfirm] = useState('');
+  const [dataBusy, setDataBusy] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [dataFailure, setDataFailure] = useState<{ message: string; failed: Array<{ path: string; reason: string }> } | null>(null);
+  const [legal, setLegal] = useState<LegalGateState | null>(null);
+  const [legalDocId, setLegalDocId] = useState<string | null>(null);
   const [pName, setPName] = useState('');
   const [pDesc, setPDesc] = useState('');
   const [pMemory, setPMemory] = useState('');
@@ -61,6 +82,28 @@ export function SettingsPage(): ReactNode {
     void apiGet<DiscordSettingsView>('/api/discord')
       .then(setDiscord)
       .catch(() => undefined);
+    void window.noma?.getLegalState?.()
+      .then(setLegal)
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const loadPlans = async () => {
+      try {
+        const [reset, deleteAll] = await Promise.all([
+          window.noma.getDataDeletePlan('reset'),
+          window.noma.getDataDeletePlan('delete-all'),
+        ]);
+        if (alive) setDataPlans({ reset, deleteAll });
+      } catch {
+        // The delete list is loaded again when a dialog opens.
+      }
+    };
+    if (window.noma?.getDataDeletePlan) void loadPlans();
+    return () => {
+      alive = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -265,6 +308,53 @@ export function SettingsPage(): ReactNode {
 
   const runtimes: JavaRuntime[] = app.java;
   const system = app.system;
+  const repair = app.repairState;
+  const repairBusy = Boolean(repair && ['finding', 'downloading', 'installing', 'restarting'].includes(repair.phase));
+  const repairVersion = app.updateState?.currentVersion ?? info?.version ?? 'the installed version';
+  const legalDoc = legalDocId ? (LEGAL_DOCUMENTS.find((d) => d.id === legalDocId) ?? null) : null;
+  const runningServers = app.servers.filter((s) => ['online', 'starting', 'stopping'].includes(s.runtime.status));
+  const runningServerNames = runningServers.map((s) => s.server.name);
+  const activeDataPlan = dataModal === 'reset' ? dataPlans.reset : dataModal === 'delete-all' ? dataPlans.deleteAll : null;
+  const expectedDataConfirmation = dataModal ? expectedDataDeleteConfirmation(dataModal) : '';
+
+  const openDataModal = (scope: AppDataDeleteScope) => {
+    setDataModal(scope);
+    setDataConfirm('');
+    setDataError(null);
+    setDataFailure(null);
+    const apply = (plan: AppDataDeletePlan) =>
+      setDataPlans((prev) => (scope === 'reset' ? { ...prev, reset: plan } : { ...prev, deleteAll: plan }));
+    void window.noma?.getDataDeletePlan?.(scope).then(apply).catch(() => undefined);
+  };
+
+  const confirmDataDelete = async () => {
+    if (!dataModal || !activeDataPlan) return;
+    if (runningServers.length > 0) {
+      setDataError(`Stop these servers first: ${runningServerNames.join(', ')}.`);
+      return;
+    }
+    const expected = expectedDataDeleteConfirmation(dataModal);
+    if (dataConfirm.trim().toUpperCase() !== expected) {
+      setDataError(`Type ${expected} to confirm.`);
+      return;
+    }
+    setDataBusy(true);
+    setDataError(null);
+    setDataFailure(null);
+    try {
+      const res = await window.noma.deleteAppData(dataModal, expected, true);
+      if (!res.ok) {
+        setDataFailure({ message: res.message, failed: res.failed });
+        return;
+      }
+      toast(res.message, 'success');
+      setDataModal(null);
+    } catch (e) {
+      setDataError(errorText(e));
+    } finally {
+      setDataBusy(false);
+    }
+  };
 
   return (
     <>
@@ -683,6 +773,112 @@ export function SettingsPage(): ReactNode {
           <p className="small faint">Only works on the same Wi-Fi network. If the phone cannot connect, allow port {settings.remotePort ?? 8765} (TCP) in Windows Firewall for private networks.</p>
         </Card>
 
+        <Card title="Application updates" subtitle="Checks GitHub Releases for a newer Noma Server Manager. One plain request, no account, no telemetry. The setting stays on this computer.">
+          {app.updateState ? (
+            <>
+              <Field label="Automatic check interval" hint="Default: every 3 days. Noma remembers the last check time, so closing and reopening the app does not reset the timer.">
+                <select
+                  className="input"
+                  value={app.updateState.interval}
+                  onChange={(e) => void app.setUpdateInterval(e.target.value as AppUpdateInterval)}
+                >
+                  {APP_UPDATE_INTERVALS.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <div className="row gap8 wrap" style={{ marginTop: 10 }}>
+                <Btn small disabled={app.updateState.status === 'checking'} onClick={() => void app.checkForUpdatesNow()}>
+                  {app.updateState.status === 'checking' ? 'Checking...' : 'Check for updates now'}
+                </Btn>
+                <Badge>Version {app.updateState.currentVersion}</Badge>
+              </div>
+              <p className="small faint" style={{ marginBottom: 0 }}>
+                Last check: {app.updateState.lastCheckedAt ? when(new Date(app.updateState.lastCheckedAt).toISOString()) : 'Never'}.
+              </p>
+              {app.updateState.status === 'error' && app.updateState.error ? (
+                <div style={{ marginTop: 10 }}>
+                  <Notice level="warn">
+                    <span className="small">{app.updateState.error}</span>
+                  </Notice>
+                </div>
+              ) : null}
+              {app.updateState.status === 'up_to_date' ? (
+                <div style={{ marginTop: 10 }}>
+                  <Notice level="ok">
+                    <span className="small">You have the newest version.</span>
+                  </Notice>
+                </div>
+              ) : null}
+              {app.updateState.update ? (
+                <div style={{ marginTop: 10 }}>
+                  <UpdateNotice update={app.updateState.update} currentVersion={app.updateState.currentVersion} />
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <p className="small muted" style={{ marginTop: 0 }}>
+              Update status is not available yet.
+            </p>
+          )}
+        </Card>
+
+        <Card title="Fix app (repair)" subtitle="Downloads the same version of Noma from GitHub and installs it again. This replaces only the program files.">
+          <p className="small muted" style={{ marginTop: 0 }}>
+            <strong>Your data is never touched.</strong> Servers, worlds, server configs and properties, backups, themes, settings, passwords and the Noma data folder stay as they are.
+          </p>
+          <p className="small muted">
+            Running Minecraft servers keep running during the repair. Noma closes to install, then opens again by itself.
+          </p>
+          {repair && repair.phase !== 'idle' ? (
+            <div style={{ marginBottom: 12 }}>
+              {repair.phase === 'finding' ? <Spinner label={repair.message} /> : null}
+              {repair.phase === 'downloading' ? (
+                <div>
+                  <div className="small muted">{repair.message}</div>
+                  <div style={{ width: '100%', height: 8, background: 'var(--panel2)', borderRadius: 4, overflow: 'hidden', marginTop: 6 }}>
+                    <div style={{ width: `${repair.percent ?? 0}%`, height: '100%', background: 'var(--accent)', borderRadius: 4, transition: 'width 0.2s' }} />
+                  </div>
+                </div>
+              ) : null}
+              {repair.phase === 'installing' || repair.phase === 'restarting' ? (
+                <Notice level="info">
+                  <span className="small">{repair.message}</span>
+                </Notice>
+              ) : null}
+              {repair.phase === 'done' ? (
+                <Notice level="ok">
+                  <span className="small">{repair.message}</span>
+                </Notice>
+              ) : null}
+              {repair.phase === 'error' ? (
+                <>
+                  <Notice level="error">
+                    <span className="small">{repair.error ?? repair.message}</span>
+                  </Notice>
+                  <div className="row gap8 wrap">
+                    {repair.canRetry ? (
+                      <Btn small variant="primary" onClick={() => void app.startRepair()}>
+                        Retry
+                      </Btn>
+                    ) : null}
+                    {repair.notFound ? (
+                      <Btn small onClick={() => void window.noma.openExternal(repair.releasesUrl)}>
+                        Open releases page
+                      </Btn>
+                    ) : null}
+                  </div>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+          <Btn variant="primary" disabled={repairBusy} onClick={() => setRepairOpen(true)}>
+            {repairBusy ? 'Repair in progress...' : 'Fix app...'}
+          </Btn>
+        </Card>
+
         <Card title="Application & security" subtitle="Local service and data folder information.">
           <dl className="kv">
             <dt>Noma version</dt>
@@ -727,20 +923,203 @@ export function SettingsPage(): ReactNode {
         </Card>
       </div>
 
+      <Card title="Legal" subtitle="Terms of Use and Privacy Policy. Always available to read on this computer.">
+        <dl className="kv">
+          <dt>Accepted version</dt>
+          <dd>{legal?.acceptedVersion ? `Version ${legal.acceptedVersion}` : 'Not accepted yet'}</dd>
+          <dt>Accepted at</dt>
+          <dd>{legal?.acceptedAt ? when(legal.acceptedAt) : 'Not accepted yet'}</dd>
+        </dl>
+        <div className="col gap8" style={{ marginTop: 12 }}>
+          {LEGAL_DOCUMENTS.map((doc) => (
+            <div key={doc.id} className="row between gap8 wrap" style={{ padding: '8px 0', borderTop: '1px solid var(--border)' }}>
+              <div>
+                <div style={{ fontWeight: 500 }}>{doc.title}</div>
+                <div className="small muted">
+                  Version {doc.version} · Updated {doc.updated} — {doc.summary}
+                </div>
+              </div>
+              <Btn small onClick={() => setLegalDocId(doc.id)}>
+                Read {doc.title}
+              </Btn>
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      <Card
+        title="Reset or delete app data"
+        subtitle="Remove the data Noma created or imported. The Noma program stays installed."
+      >
+        <p className="small muted" style={{ marginTop: 0 }}>
+          Use <strong>Reset app data</strong> to start fresh with the app still installed. Use <strong>Delete all Noma data</strong> to also remove the local backup folder, update downloads and Fix app helper tools. Both actions show the exact folders before anything is deleted.
+        </p>
+        <Notice level="warn">
+          <span className="small">{DATA_DELETE_SERVER_WARNING}</span>
+        </Notice>
+        <p className="small faint">
+          Noma never deletes server folders you chose outside its data folder, custom backup folders, or your Minecraft launcher and its instances.
+        </p>
+        <div className="row gap8 wrap">
+          <Btn onClick={() => openDataModal('reset')}>Reset app data...</Btn>
+          <Btn variant="danger" onClick={() => openDataModal('delete-all')}>
+            Delete all Noma data...
+          </Btn>
+        </div>
+      </Card>
+
       <Card title="Uninstall Noma" subtitle="Removes Noma Server Manager from this computer. Choose what happens to your servers, worlds and settings.">
         <p className="small muted" style={{ marginTop: 0 }}>
           Noma is installed in the normal Windows program list. You can also uninstall it from Windows Settings. This button runs the same designed uninstall flow here.
         </p>
-        <Btn variant="danger" onClick={() => { setUninstallOpen(true); setUninstallChoice('keep'); setUninstallConfirm(''); }}>
+        <Btn variant="danger" onClick={() => { setUninstallOpen(true); setUninstallChoice('keep'); setUninstallConfirm(''); setUninstallError(null); }}>
           Uninstall Noma...
         </Btn>
       </Card>
+
+      {repairOpen ? (
+        <Modal
+          title="Fix app (repair)"
+          onClose={() => setRepairOpen(false)}
+          width={620}
+          footer={
+            <>
+              <Btn onClick={() => setRepairOpen(false)}>Cancel</Btn>
+              <Btn
+                variant="primary"
+                onClick={() => {
+                  setRepairOpen(false);
+                  void app.startRepair();
+                }}
+              >
+                Repair now
+              </Btn>
+            </>
+          }
+        >
+          <p style={{ marginTop: 0 }}>
+            Noma will download Noma Server Manager {repairVersion} from GitHub and install it again. This replaces the program files only.
+          </p>
+          <Notice level="ok">
+            <span className="small">
+              <strong>Your data is never touched.</strong> Servers, worlds, server configs and properties, backups, themes, settings, passwords and the Noma data folder stay as they are. The repair does not delete or overwrite anything in the data folder.
+            </span>
+          </Notice>
+          <Notice level="warn">
+            <span className="small">
+              <strong>Noma will close to install and open again by itself.</strong> Running Minecraft servers keep running during the repair. Wait for Noma to reopen.
+            </span>
+          </Notice>
+          {info?.dataDir ? (
+            <p className="small faint">
+              Data folder (kept as it is): <span className="mono break">{info.dataDir}</span>
+            </p>
+          ) : null}
+          <p className="small muted" style={{ marginBottom: 0 }}>
+            The repair needs an internet connection and the GitHub release for this exact version. You can close this window to cancel.
+          </p>
+        </Modal>
+      ) : null}
+
+      {legalDoc ? (
+        <Modal
+          title={legalDoc.title}
+          onClose={() => setLegalDocId(null)}
+          width={720}
+          footer={<Btn onClick={() => setLegalDocId(null)}>Close</Btn>}
+        >
+          <LegalDocumentContent document={legalDoc} />
+        </Modal>
+      ) : null}
+
+      {dataModal ? (
+        <Modal
+          title={dataModal === 'reset' ? 'Reset app data' : 'Delete all Noma data'}
+          onClose={() => (dataBusy ? undefined : setDataModal(null))}
+          width={640}
+          footer={
+            <>
+              <Btn onClick={() => setDataModal(null)} disabled={dataBusy}>
+                Cancel
+              </Btn>
+              <Btn
+                variant="danger"
+                disabled={dataBusy || !activeDataPlan || runningServers.length > 0 || dataConfirm.trim().toUpperCase() !== expectedDataConfirmation}
+                onClick={() => void confirmDataDelete()}
+              >
+                {dataBusy ? 'Working...' : dataModal === 'reset' ? 'Reset app data' : 'Delete all Noma data'}
+              </Btn>
+            </>
+          }
+        >
+          <p style={{ marginTop: 0 }}>
+            {dataModal === 'reset'
+              ? 'This deletes the Noma data folder and starts Noma again with fresh settings. The Noma program and its helper tools stay installed.'
+              : 'This deletes all Noma data folders, the local backup folder, update downloads and Fix app helper tools. The Noma program stays installed. Noma will restart with a fresh data folder.'}
+          </p>
+          {dataError ? <ErrorNote message={dataError} /> : null}
+          {dataFailure ? (
+            <>
+              <ErrorNote message={dataFailure.message} />
+              {dataFailure.failed.length > 0 ? (
+                <ul className="small mono break" style={{ margin: '0 0 10px', paddingLeft: 18 }}>
+                  {dataFailure.failed.map((f) => (
+                    <li key={f.path}>
+                      {f.path}: {f.reason}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </>
+          ) : null}
+          {runningServers.length > 0 ? (
+            <Notice level="error">
+              <span className="small">
+                <strong>Stop these servers first:</strong> {runningServerNames.join(', ')}. {DATA_DELETE_SERVER_WARNING}
+              </span>
+            </Notice>
+          ) : (
+            <Notice level="warn">
+              <span className="small">{DATA_DELETE_SERVER_WARNING}</span>
+            </Notice>
+          )}
+          <p className="small muted">What will be removed:</p>
+          {activeDataPlan ? (
+            <ul className="small" style={{ margin: '0 0 10px', paddingLeft: 18 }}>
+              {activeDataPlan.targets.map((t) => (
+                <li key={t.id} style={{ marginBottom: 6 }}>
+                  <strong>{t.title}</strong>
+                  <div className="mono break">{t.path}</div>
+                  <div className="muted">{t.description}</div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <Spinner label="Preparing the delete list..." />
+          )}
+          <Notice level="ok">
+            <span className="small">{activeDataPlan?.keepNote ?? DATA_DELETE_KEEP_NOTE}</span>
+          </Notice>
+          <div style={{ marginTop: 12 }}>
+            <label className="field">
+              <span className="field-label">Type {expectedDataConfirmation} to confirm</span>
+              <input
+                className="input"
+                value={dataConfirm}
+                onChange={(e) => setDataConfirm(e.target.value)}
+                placeholder={expectedDataConfirmation}
+                disabled={dataBusy}
+              />
+            </label>
+          </div>
+        </Modal>
+      ) : null}
 
       {uninstallOpen ? (
         <Modal
           title="Uninstall Noma Server Manager"
           onClose={() => (uninstallBusy ? undefined : setUninstallOpen(false))}
-          width={560}
+          width={640}
           footer={
             <>
               <Btn onClick={() => setUninstallOpen(false)} disabled={uninstallBusy}>
@@ -748,17 +1127,28 @@ export function SettingsPage(): ReactNode {
               </Btn>
               <Btn
                 variant="danger"
-                disabled={uninstallBusy || uninstallConfirm.trim().toUpperCase() !== 'UNINSTALL'}
+                disabled={uninstallBusy || uninstallConfirm.trim().toUpperCase() !== 'UNINSTALL' || (uninstallChoice === 'remove' && runningServers.length > 0)}
                 onClick={async () => {
                   setUninstallBusy(true);
+                  setUninstallError(null);
                   setError(null);
                   try {
-                    await apiPost('/api/uninstall', { removeAllData: uninstallChoice === 'remove' }, 5 * 60_000);
-                    toast(uninstallChoice === 'remove' ? 'Noma data removed. Close this window and uninstall the app from Windows.' : 'Noma data kept. Close this window and uninstall the app from Windows.', 'info');
+                    if (uninstallChoice === 'remove') {
+                      const res = await window.noma.deleteAppData('delete-all', 'DELETE', false);
+                      if (!res.ok) {
+                        const detail = res.failed.length > 0 ? ` Remaining: ${res.failed.map((f) => f.path).join(', ')}` : '';
+                        setUninstallError(`${res.message}${detail}`);
+                        return;
+                      }
+                      toast('Noma data removed. Close this window and uninstall the app from Windows.', 'info');
+                    } else {
+                      await apiPost('/api/daemon/shutdown', {}, 5000).catch(() => undefined);
+                      toast('Noma data kept. Close this window and uninstall the app from Windows.', 'info');
+                    }
                     setUninstallOpen(false);
                     window.close();
                   } catch (e) {
-                    setError(errorText(e));
+                    setUninstallError(errorText(e));
                   } finally {
                     setUninstallBusy(false);
                   }
@@ -769,36 +1159,55 @@ export function SettingsPage(): ReactNode {
             </>
           }
         >
-          <p style={{ marginTop: 0 }}>Choose what Noma removes:</p>
+          <p style={{ marginTop: 0 }}>Choose what happens to Noma's data before you uninstall from Windows:</p>
           <label className="row gap8" style={{ cursor: 'pointer', marginBottom: 8 }}>
             <input type="radio" name="uninstallChoice" checked={uninstallChoice === 'keep'} onChange={() => setUninstallChoice('keep')} />
-            <span><strong>Keep my servers, worlds and settings</strong> — only the program files are removed. You can reinstall and use them again.</span>
+            <span><strong>Keep my servers, worlds and settings (default)</strong> — only the program files are removed later. Nothing in your data folder is deleted. You can reinstall and use them again.</span>
           </label>
           <label className="row gap8" style={{ cursor: 'pointer', marginBottom: 12 }}>
             <input type="radio" name="uninstallChoice" checked={uninstallChoice === 'remove'} onChange={() => setUninstallChoice('remove')} />
-            <span><strong>Remove everything</strong> — program files, servers, worlds, backups, settings and logs are deleted.</span>
+            <span><strong>Delete Noma data too</strong> — removes only Noma's own folders listed below. Your Minecraft launcher and its instances are never touched.</span>
           </label>
-          <Notice level={uninstallChoice === 'remove' ? 'error' : 'warn'}>
-            <span className="small">
-              {uninstallChoice === 'remove'
-                ? 'This permanently deletes all server worlds, backups and settings. It cannot be undone.'
-                : 'The program is removed but your worlds and settings stay in the data folder.'}
-            </span>
-          </Notice>
-          <p className="small muted">What will be removed:</p>
-          <ul className="small muted" style={{ margin: 0, paddingLeft: 18 }}>
-            <li>Noma program files</li>
-            <li>Running servers will be stopped</li>
-            {uninstallChoice === 'remove' ? (
-              <>
-                <li>All server folders, worlds and configurations</li>
-                <li>Backups and logs</li>
-                <li>Settings and secrets</li>
-              </>
-            ) : (
-              <li>Your data folder is kept</li>
-            )}
-          </ul>
+          {uninstallError ? <ErrorNote message={uninstallError} /> : null}
+          {uninstallChoice === 'remove' ? (
+            <>
+              {runningServers.length > 0 ? (
+                <Notice level="error">
+                  <span className="small">
+                    <strong>Stop these servers first:</strong> {runningServerNames.join(', ')}. {DATA_DELETE_SERVER_WARNING}
+                  </span>
+                </Notice>
+              ) : (
+                <Notice level="warn">
+                  <span className="small">{DATA_DELETE_SERVER_WARNING}</span>
+                </Notice>
+              )}
+              <p className="small muted">What will be removed:</p>
+              <ul className="small" style={{ margin: '0 0 10px', paddingLeft: 18 }}>
+                <li style={{ marginBottom: 6 }}>
+                  <strong>Noma program files</strong>
+                  <div className="muted">Removed later by the Windows uninstaller.</div>
+                </li>
+                {(dataPlans.deleteAll?.targets ?? []).map((t) => (
+                  <li key={t.id} style={{ marginBottom: 6 }}>
+                    <strong>{t.title}</strong>
+                    <div className="mono break">{t.path}</div>
+                    <div className="muted">{t.description}</div>
+                  </li>
+                ))}
+                {!dataPlans.deleteAll ? (
+                  <li>The Noma data folder, local backup folder, downloaded Java runtimes, update downloads and Fix app helper tools.</li>
+                ) : null}
+              </ul>
+              <Notice level="ok">
+                <span className="small">{dataPlans.deleteAll?.keepNote ?? DATA_DELETE_KEEP_NOTE}</span>
+              </Notice>
+            </>
+          ) : (
+            <Notice level="warn">
+              <span className="small">The program is removed later by the Windows uninstaller. Your data folder, servers, worlds, backups and settings stay. Nothing is deleted.</span>
+            </Notice>
+          )}
           <div style={{ marginTop: 12 }}>
             <label className="field">
               <span className="field-label">Type UNINSTALL to confirm</span>

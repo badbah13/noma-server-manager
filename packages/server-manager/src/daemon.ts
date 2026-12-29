@@ -209,7 +209,7 @@ export async function runDaemon(options: RunDaemonOptions = {}): Promise<Running
     token,
     url: `${scheme}://${urlHost}:${api.port}`,
     startedAt: new Date().toISOString(),
-    version: options.appVersion ?? '1.0.3',
+    version: options.appVersion ?? '1.0.5',
     dataDir,
     agent: options.isAgent === true,
   };

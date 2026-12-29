@@ -1182,6 +1182,45 @@ table.table {
   border-color: var(--border);
 }
 
+.update-notice {
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  margin-bottom: 20px;
+}
+
+.card .update-notice {
+  margin-bottom: 0;
+}
+
+.update-notice-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.update-notice-icon {
+  color: var(--accent);
+  margin-top: 1px;
+}
+
+.update-notice-title {
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 2px;
+}
+
+.update-notes {
+  margin-top: 8px;
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow-y: auto;
+  color: var(--muted);
+  line-height: 1.5;
+  scrollbar-width: thin;
+}
+
 .empty {
   text-align: center;
   padding: 40px 24px;
@@ -1737,6 +1776,46 @@ table.table {
 :root[data-accent='purple'] { --accent: #a855f7; --accent-2: #9333ea; --accent-soft: rgba(168,85,247,0.14); }
 :root[data-accent='red'] { --accent: #ef4444; --accent-2: #dc2626; --accent-soft: rgba(239,68,68,0.14); }
 :root[data-accent='teal'] { --accent: #14b8a6; --accent-2: #0d9488; --accent-soft: rgba(20,184,166,0.14); }
+
+/* Legal documents and accept screen */
+.legal-gate {
+  height: 100vh;
+  overflow-y: auto;
+  padding: 32px 20px 48px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  background: var(--bg);
+  color: var(--text);
+}
+.legal-gate-box {
+  width: 100%;
+  max-width: 1040px;
+  background: var(--panel);
+  border: 1px solid var(--border2);
+  border-radius: var(--radius);
+  padding: 28px 28px 24px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+}
+.legal-doc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 16px;
+}
+.legal-doc-panel {
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 16px 16px 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.legal-accept-check {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
 
 /* Motion */
 :root[data-motion='off'] * { transition: none !important; animation: none !important; }
